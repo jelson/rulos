@@ -32,6 +32,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "pulsegen
 
 import allan
 import pgctl
+import phase_comparator
 import tsctl
 import tstest
 
@@ -156,7 +157,15 @@ def test_phase_comparator(src):
         check(abs(float(m.group(6)) - 100) <= 10, f"locked: dphi {m.group(6)} ns (+100 expected)")
         if m.group(7) is not None:
             drifts.append(float(m.group(7)))
-    check(drifts and all(abs(d) <= 2 for d in drifts), f"locked: drift ~0 ns/s ({drifts})")
+    # Zero physical drift can still read as some: both edges are timestamped on the capture tick,
+    # and the trains are coherent with it, so the offset reads as a whole number of ticks and a
+    # sub-tick wander across a tick boundary steps it by one. The drift fit starts at three gates,
+    # where a single such step reads as one tick per two gate times; longer fits read less.
+    max_drift = tstest.TICK_NS / (2 * phase_comparator.GATE_S)
+    check(
+        drifts and all(abs(d) <= max_drift for d in drifts),
+        f"locked: drift within one tick step, {max_drift:g} ns/s ({drifts})",
+    )
 
     # Exact 4:1 ratio across the PG-4's two ASYNC period domains (ch0 vs ch2). ASYNC mode also
     # runs ch1/ch3, which the comparator doesn't manage, so park their dividers high first to
