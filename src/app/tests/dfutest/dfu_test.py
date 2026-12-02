@@ -52,11 +52,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.abspath(os.path.join(HERE, "..", "..", "..", ".."))
 sys.path.insert(0, os.path.join(REPO_ROOT, "src", "util"))
 import bmpflash  # noqa: E402  (after sys.path setup)
+import dfuflash  # noqa: E402
 
-# Must match SConstruct's USBD_VID/PID and the H5 system-bootloader DFU.
+# Must match SConstruct's USBD_VID/PID.
 RUNTIME_USB_ID = "1209:df00"
-ROM_DFU_USB_ID = "0483:df11"
-FLASH_ORIGIN = 0x08000000
 BANNER_RE = re.compile(rb"DFUTEST FW=(\S+)")
 
 
@@ -111,46 +110,6 @@ def read_banner(timeout_s=15):
     sys.exit("ERROR: no DFUTEST banner seen on the CDC port")
 
 
-def dfu_update(binpath):
-    """The single-shot user-facing update command. dfu-util's two-tuple
-    -d <runtime>,<dfu-mode> matches the running app, auto-sends
-    DFU_DETACH, waits for the device to re-enumerate as the ST ROM
-    bootloader, downloads, and ':leave' runs the new image -- all in
-    one invocation. This is exactly what we tell users to run.
-
-    The ST ROM bootloader resets into the freshly written app the
-    instant it gets the leave request, so it never answers dfu-util's
-    final get_status -- dfu-util then prints 'Error during download
-    get_status' and exits 74 even though flash + leave both succeeded.
-    'File downloaded successfully' is the real success signal (the
-    [5/5] banner read is the definitive proof)."""
-    # dfu-util needs raw USB access -> sudo.
-    cmd = [
-        "sudo",
-        "dfu-util",
-        "-d",
-        f"{RUNTIME_USB_ID},{ROM_DFU_USB_ID}",
-        "-a",
-        "0",
-        "-s",
-        f"0x{FLASH_ORIGIN:08x}:leave",
-        "-D",
-        binpath,
-    ]
-    print(f"  $ {' '.join(cmd)}")
-    p = subprocess.run(cmd, capture_output=True, text=True)
-    sys.stdout.write(p.stdout)
-    if "File downloaded successfully" not in p.stdout:
-        sys.stdout.write(p.stderr)
-        sys.exit(f"FAIL: dfu-util update did not complete " f"(exit {p.returncode})")
-    if p.returncode != 0:
-        print(
-            f"  (dfu-util exit {p.returncode} after a successful "
-            f"download is the benign get_status-after-leave quirk; "
-            f"the banner check below is authoritative)"
-        )
-
-
 def main():
     print("=== RULOS DFU facility end-to-end test (STM32H523) ===")
 
@@ -174,7 +133,10 @@ def main():
     _, bin_b = build("RevB")
 
     print("\n[5/6] Single-shot dfu-util update (detach + download + leave)")
-    dfu_update(bin_b)
+    try:
+        dfuflash.update(bin_b, RUNTIME_USB_ID)
+    except RuntimeError as e:
+        sys.exit(f"FAIL: {e}")
 
     print("\n[6/6] Verify the device now reports Rev B")
     rev = read_banner()
