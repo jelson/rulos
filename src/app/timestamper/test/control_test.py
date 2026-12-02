@@ -109,8 +109,11 @@ class Control:
         raise RuntimeError("USB did not become quiet")
 
     def quiet(self):
+        # Captures an earlier session left unread are still queued in the device,
+        # and the tail of that backlog can follow a reply requested now. Read it
+        # out first, so the query response is the last thing to arrive.
+        self.drain(timeout=self.timeout)
         # Query before disabling so the caller can restore the real entry state.
-        # Any old binary capture bytes precede the final ASCII query response.
         self.write(b"OUTP:STAT?\nOUTP:STAT OFF\n")
         data = self.drain(timeout=self.timeout)
         # Startup notification can take the stream's TX turn immediately after
