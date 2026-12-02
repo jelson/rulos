@@ -38,6 +38,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "pulsegen
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "..", "util"))
 
 import bmpflash
+import dfuflash
 from pgctl import Pulsegen
 import tsctl
 from tsctl import LectroTIC4
@@ -1333,6 +1334,11 @@ def _reconnect(timeout_s=45):
     raise RuntimeError(f"device did not re-enumerate within {timeout_s}s ({last})")
 
 
+# A configuration in which every channel differs from the *RST defaults (POS, divider 1), so a
+# blank or failed load cannot pass for it.
+NONDEFAULT_CFG = [("NEG", "3"), ("BOTH", "7"), ("POS", "5"), ("NEG", "9")]
+
+
 def _set_cfg(tic, cfg):
     for chx, (sl, dv) in enumerate(cfg):
         tic.set_slope(chx, sl)
@@ -1350,6 +1356,13 @@ def _persist_cfg(cfg):
     with LectroTIC4(None) as tic:
         _set_cfg(tic, cfg)
         tic.save()
+        tic.idn()  # barrier: returns only once the save has finished
+
+
+def _restore_defaults():
+    """Leave the device and its saved configuration at defaults (*RST persists them)."""
+    with LectroTIC4(None) as tic:
+        tic.reset()
         tic.idn()  # barrier: returns only once the save has finished
 
 
@@ -1383,10 +1396,9 @@ def bmp_on_this_timestamper(port):
 def phase_config_persist(ctx):
     """Channel config (slope+divider) must survive complete power loss. Set a non-default config,
     CONF:SAVE it, cold-reset the MCU through the BMP (clears SRAM, re-runs boot from flash), and
-    confirm it came back. Every channel differs from the *RST defaults (POS, divider 1) so a blank
-    or failed load can't masquerade as a pass."""
+    confirm it came back."""
     ph = ctx.ph
-    want = [("NEG", "3"), ("BOTH", "7"), ("POS", "5"), ("NEG", "9")]
+    want = NONDEFAULT_CFG
     try:
         _persist_cfg(want)
         rc = bmpflash.reset()
@@ -1417,7 +1429,7 @@ def phase_config_persist_torn(ctx, iters):
     ECC-fault boot brick). A surviving B becomes the next baseline. (A brick here needs
     `bmpflash.py --erase` to recover.)"""
     ph = ctx.ph
-    base = [("NEG", "3"), ("BOTH", "7"), ("POS", "5"), ("NEG", "9")]
+    base = NONDEFAULT_CFG
     try:
         _persist_cfg(base)  # clean baseline write
         rc = bmpflash.reset()
@@ -1457,11 +1469,164 @@ def phase_config_persist_torn(ctx, iters):
         else:
             ph.expect(got == base, f"iter {i}: write torn -> baseline A survived (got {got})")
     try:
-        with LectroTIC4(None) as tic:
-            tic.reset()
-            tic.idn()  # barrier: *RST's default-persist finished
+        _restore_defaults()
     except Exception:
         pass
+
+
+APP_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+REPO_ROOT = os.path.abspath(os.path.join(APP_DIR, "..", "..", ".."))
+
+# the firmware image within a build tree
+FIRMWARE_BIN = os.path.join("timestamper", "arm-stm32h523xc", "timestamper.bin")
+DFU_USB_ID = f"{tsctl.TIMESTAMPER_VID:04x}:{tsctl.TIMESTAMPER_PID:04x}"
+DFU_HOME_BUILD = os.path.join(REPO_ROOT, "build")
+# The marker build is this checkout's firmware under another commit stamp, in a build tree of its
+# own so it coexists with the ordinary build.
+DFU_MARKER_BUILD = os.path.join(REPO_ROOT, "build", "dfu-marker")
+DFU_MARKER_COMMIT = "dfu-marker"
+
+# Every firmware image released for the hardware this checkout builds for, as published.
+RELEASES_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "releases")
+# What a release is asked to save before the update to this build. It differs from NONDEFAULT_CFG
+# channel by channel, so settings another phase saved cannot pass for the release's.
+UPGRADE_CFG = [("BOTH", "4"), ("POS", "6"), ("NEG", "8"), ("BOTH", "2")]
+
+_BANNER_VERSION = re.compile(rb"LectroTIC-4, version (\S+)")
+
+
+def _build_firmware(build_dir, commit=None):
+    """Build the firmware from this checkout into build_dir, stamped with `commit` in place of the
+    git commit if one is given. Returns the image's path."""
+    cmd = ["scons", f"--build-dir={build_dir}"]
+    if commit is not None:
+        cmd.append(f"--define=GIT_COMMIT={commit}")
+    r = subprocess.run(cmd, cwd=APP_DIR, capture_output=True, text=True)
+    if r.returncode != 0:
+        raise RuntimeError(f"firmware build failed:\n{(r.stdout + r.stderr)[-1500:]}")
+    return os.path.join(build_dir, FIRMWARE_BIN)
+
+
+def _image_version(path):
+    """The version a firmware image reports in *IDN?, read from its boot banner."""
+    with open(path, "rb") as f:
+        m = _BANNER_VERSION.search(f.read())
+    if m is None:
+        raise RuntimeError(f"no version banner in {path}")
+    return m.group(1).decode()
+
+
+def _dfu_home(ph):
+    """Where a DFU phase starts and must end: this checkout's firmware image, its version, and
+    the unit's serial. Skips the phase if updates cannot run on this host, or if the unit does
+    not already run this checkout's build: updating back would then leave it on different
+    firmware than it arrived with. Returns None, with the failure recorded, if the setup fails."""
+    why = dfuflash.unavailable()
+    if why is not None:
+        raise PhaseSkip(why)
+    try:
+        image = _build_firmware(DFU_HOME_BUILD)
+        version = _image_version(image)
+        with LectroTIC4(None) as tic:
+            _, _, serial_no, running = tic.idn().split(",")
+    except Exception as e:
+        ph.expect(False, f"dfu setup failed: {e}")
+        return None
+    if running != version:
+        raise PhaseSkip(
+            f"unit runs {running} but this checkout builds {version}; "
+            f"updating back would not restore it"
+        )
+    return SimpleNamespace(image=image, version=version, serial_no=serial_no)
+
+
+def _dfu_update(ph, image, version, serial_no, settings=None):
+    """Update the unit to `image` the way the manual tells a customer to (one dfu-util command
+    detaches the running firmware into the chip's ROM bootloader, writes the image and restarts
+    into it) and score what comes back: the same unit, reporting `version`, and with `settings`,
+    if given, in effect -- loaded from flash by the new firmware as it booted. Returns whether
+    the unit came back at all."""
+    try:
+        dfuflash.update(image, DFU_USB_ID)
+        with _reconnect() as tic:
+            fields = tic.idn().split(",")
+            restored = _read_cfg(tic) if settings is not None else None
+    except Exception as e:
+        ph.expect(False, f"update to {version}: {e}")
+        return False
+    ph.expect(
+        len(fields) == 4 and fields[3] == version,
+        f"unit reports {version} after the update ({fields[-1]!r})",
+    )
+    ph.expect(len(fields) == 4 and fields[2] == serial_no, f"the same unit answers ({serial_no})")
+    if settings is not None:
+        print(f"  saved    {settings}")
+        print(f"  restored {restored}")
+        ph.expect(restored == settings, "settings saved before the update are in effect")
+    return True
+
+
+def _dfu_finish(ph):
+    try:
+        _restore_defaults()
+    except Exception as e:
+        ph.expect(False, f"could not restore default settings: {e}")
+
+
+@phase("dfu update", wires=None, releases_port=True)
+def phase_dfu_update(ctx):
+    """A firmware update over USB must take, and must keep the user's saved settings. The unit
+    saves a non-default configuration, is updated to a marker build of this checkout (identical
+    but for its version stamp) and must report the marker's version with that configuration in
+    effect; then it is updated back and must report the original version, configuration intact.
+    The second update runs even if the first fails, so a unit stranded in its bootloader is still
+    brought home."""
+    ph = ctx.ph
+    home = _dfu_home(ph)
+    if home is None:
+        return
+    try:
+        marker_bin = _build_firmware(DFU_MARKER_BUILD, commit=DFU_MARKER_COMMIT)
+        marker = _image_version(marker_bin)
+        _persist_cfg(NONDEFAULT_CFG)
+    except Exception as e:
+        ph.expect(False, f"dfu-update setup failed: {e}")
+        return
+    print(f"  unit {home.serial_no} runs {home.version}; marker build is {marker}")
+    _dfu_update(ph, marker_bin, marker, home.serial_no, settings=NONDEFAULT_CFG)
+    _dfu_update(ph, home.image, home.version, home.serial_no, settings=NONDEFAULT_CFG)
+    _dfu_finish(ph)
+
+
+@phase("dfu upgrade", wires=None, releases_port=True)
+def phase_dfu_upgrade(ctx):
+    """Settings saved by released firmware must carry over to this build. For every released
+    image, the unit is taken down to that release, the release itself saves a non-default
+    configuration, and the unit is updated to this checkout's build, which must come up with
+    exactly that configuration. The update home runs even if the step down fails."""
+    ph = ctx.ph
+    releases = sorted(glob.glob(os.path.join(RELEASES_DIR, "*.bin")))
+    if not releases:
+        raise PhaseSkip(f"no released images in {RELEASES_DIR}")
+    home = _dfu_home(ph)
+    if home is None:
+        return
+    for image in releases:
+        try:
+            release = _image_version(image)
+        except RuntimeError as e:
+            ph.expect(False, str(e))
+            continue
+        print(f"  release {release} ({os.path.basename(image)})")
+        saved = None
+        if _dfu_update(ph, image, release, home.serial_no):
+            try:
+                _persist_cfg(UPGRADE_CFG)
+                saved = UPGRADE_CFG
+            except Exception as e:
+                ph.expect(False, f"{release} could not save settings: {e}")
+        _dfu_update(ph, home.image, home.version, home.serial_no, settings=saved)
+    _dfu_finish(ph)
 
 
 # --------------------------------------------------------------------
@@ -1495,6 +1660,12 @@ def main():
         "channel receives with strict cadence, the serial input receives, and the "
         "USB identity is sane. Verifies an INSTANCE, not the design -- run the "
         "full suite for that.",
+    )
+    p.add_argument(
+        "--strict",
+        action="store_true",
+        help="count a skipped phase as a failure. A phase skips when optional hardware or "
+        "tooling is absent; a run that must exercise everything should not pass without it.",
     )
     p.add_argument(
         "--phase",
@@ -1604,6 +1775,7 @@ def main():
                     bmp_ok, bmp_why = bmp_on_this_timestamper(ctx.port)
                 if not bmp_ok:
                     print(f"\n=== {pd.label}: SKIP ({bmp_why}) ===")
+                    results.append((pd.label, None))
                     continue
             run(pd, pd.label, ctx)
     finally:
@@ -1618,7 +1790,7 @@ def main():
     all_ok = True
     for name, ok in results:
         print(f"  {'SKIP' if ok is None else 'PASS' if ok else 'FAIL'}: {name}")
-        all_ok &= ok is not False
+        all_ok &= ok is True or (ok is None and not args.strict)
     if args.factory:
         serial_no = unit_idn.split(",")[2] if unit_idn.count(",") >= 2 else unit_idn
         print(f"\n######## FACTORY TEST {'PASS' if all_ok else 'FAIL'}: {serial_no} ########")

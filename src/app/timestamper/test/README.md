@@ -18,7 +18,7 @@ The examples assume `LT4` and `PG4` contain the two native USB device paths.
 | Entry point | Coverage |
 | --- | --- |
 | `src/app/pulsegen/test/regression_test.py` | Independent channels, HRTIM/GP handoff, slow periods, sync phase, bursts, pin routing, and sub-tick placement. Select a group with `--only`. |
-| `src/app/timestamper/test/regression_test.py` | Capture slope/division, output gating, finite bursts, overload reporting, sustained rates, UART timestamps, reset/configuration, CLI behavior, and four-channel timing. Select with `--phase`, `--skip`, and `--channel`. Most capture phases run on both text and binary wires. |
+| `src/app/timestamper/test/regression_test.py` | Capture slope/division, output gating, finite bursts, overload reporting, sustained rates, UART timestamps, reset/configuration, CLI behavior, four-channel timing, and firmware update over USB DFU. Select with `--phase`, `--skip`, and `--channel`. Most capture phases run on both text and binary wires. |
 | `src/app/timestamper/test/util_test.py` | Real subprocess tests of frequency, phase, pulse-width, and Allan-deviation utilities, plus hardware-free reader/math checks. |
 | `src/app/timestamper/test/deadtime.py` | Search the minimum spacing for finite captured bursts. |
 | `src/app/timestamper/test/sustained_rate.py` | Search sustained USB throughput, separately for text and binary. |
@@ -34,6 +34,15 @@ python3 src/app/timestamper/test/regression_test.py \
 The utility suite's `--pg-port` selects the generator; its LT4 subprocesses
 autodetect the timestamper, so run it with only one LT4 connected.
 
+## First Unit Of A New Board Revision
+
+`factory.sh` verifies an instance: its abbreviated checks prove one unit was
+assembled correctly. The first unit of a new or revised board design gets
+`first_article.sh` instead, which provisions the unit the same way and then
+runs the full regression suite with `--strict`, the utility suite and the
+control suite. The firmware-update phases run only there and in a full
+regression run, never in the per-unit factory selection.
+
 ## State And Safety
 
 These are active bench tests: they change output signals and acquisition
@@ -47,6 +56,23 @@ must be restored exactly afterward.
   guarantee that no other selected test writes configuration.
 - The control suite's `--persistence` explicitly enables its flash-failure
   and persistence cases; its ordinary USB tests do not save or flash.
+- The LT4 `dfu update` and `dfu upgrade` phases rewrite the unit's firmware
+  with `sudo dfu-util` and save non-default settings along the way. The
+  first updates to a marker build of this checkout (the same firmware under
+  another version stamp, built into `build/dfu-marker`) and back. The second
+  steps down to each released image in `releases/`, has the release save
+  settings, and updates to this checkout's build, which must load them. Both
+  build with `scons`, end on this checkout's build with default settings,
+  and skip unless the unit already runs that build, so neither leaves a unit
+  on different firmware than it arrived with. `--skip dfu` excludes them.
+- `releases/` holds firmware images published for the hardware this checkout
+  builds for, byte for byte as published; the `dfu upgrade` phase upgrades
+  from each of them. An image's version stamp names the commit it was built
+  from, so a release's image is added in a later commit than the release
+  itself.
+- A phase that cannot run on the rig (no probe on the unit, no `dfu-util`,
+  a unit on other firmware) is reported as SKIP and does not fail the run.
+  `--strict` makes a skip a failure, for runs that must exercise everything.
 - `factory.sh` builds, flashes, verifies, and resets a manufacturing unit.
   Do not use it as a wrapper for regression testing an existing Rev B board.
 - Only one process may own a device's USB/UART connection at a time. Do not
