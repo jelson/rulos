@@ -164,12 +164,16 @@ class Platform:
 
     # Every compiler flag for a target on this platform: the platform's,
     # then the app's, then command-line --define KEY=VAL (repeatable) as
-    # -DKEY=VAL. The command line comes last so it overrides any
-    # SConstruct/extra_cflags default. Same quoting rules as an
-    # extra_cflags entry, e.g.
+    # -DKEY=VAL. The command line comes last and replaces any earlier
+    # definition of the same macro, whether an SConstruct/extra_cflags
+    # default or the automatic GIT_COMMIT stamp: the macro is undefined
+    # first, because the compiler rejects a second -D of a defined one.
+    # Same quoting rules as an extra_cflags entry, e.g.
     #   scons --define 'FOO=\"bar\"'
     def all_cflags(self, target):
-        cli_defines = ["-D" + d for d in GetOption("rulos_defines") or []]
+        cli_defines = []
+        for define in GetOption("rulos_defines") or []:
+            cli_defines += ["-U" + define.split("=", 1)[0], "-D" + define]
         return self.cflags() + target.cflags() + cli_defines
 
     def make_env(self):
