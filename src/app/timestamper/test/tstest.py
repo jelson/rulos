@@ -230,11 +230,20 @@ class Phase:
 # --------------------------------------------------------------------
 
 
+# The firmware hands a slow signal's captures to USB from a periodic task, so a record can leave
+# the device this long after its edge. Mirrors TIMESTAMP_PRINT_PERIOD_USEC in timestamper.c.
+DEVICE_FLUSH_S = 0.1
+
+# How much of the end of a capture window can be missing from what the host collected. The window
+# closes on the host's clock: captures still waiting for the device's periodic flush have not been
+# sent, and the bytes in the reader thread's port read under way at that moment are not handed on.
+WINDOW_SLOP_S = DEVICE_FLUSH_S + tsctl.READ_CHUNK_S
+
+
 def count_tol(rate_hz, base):
-    """Expected-count tolerance for a capture window. The window opens and closes with tens of ms of
-    host-side jitter, clipping ~rate*jitter records at each end, so the budget scales with the
-    record rate; `base` preserves low-rate slack."""
-    return max(base, int(rate_hz * 0.1))
+    """Expected-count tolerance for a capture window: the records that fit in WINDOW_SLOP_S at this
+    rate; `base` preserves low-rate slack."""
+    return max(base, int(rate_hz * WINDOW_SLOP_S))
 
 
 def report_collected(cap, ch, expected):

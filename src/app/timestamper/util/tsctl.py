@@ -107,6 +107,11 @@ MAX_DIVIDER = 2**32 - 1
 # quality -- every record still carries a full-resolution hardware timestamp.
 TOTAL_BUDGET_HZ = 40_000
 
+# How long a read of the port waits for more bytes before returning what it has. At low data
+# rates a reader hands data on in pieces this long, so bytes can sit in a read under way for
+# up to this long before anything downstream sees them.
+READ_CHUNK_S = 0.05
+
 # counter word: [31:30] channel, [29] edge polarity (timestamps: 1 = rising '+', 0 = falling '-';
 # special records: 0), [28] special-message flag, [27:0] tick value (max 249,999,999). Mask ticks
 # with the 28-bit value mask so the flag bits never leak into the nanoseconds.
@@ -385,7 +390,7 @@ class LectroTIC4:
         """Read whatever bytes arrive for duration_s seconds and return them. Does not parse,
         decode, or enable streaming -- useful for
         verifying that the device is silent (e.g. while OUTP:STAT is OFF)."""
-        self._ser.timeout = 0.05
+        self._ser.timeout = READ_CHUNK_S
         deadline = time.monotonic() + duration_s
         out = bytearray()
         while time.monotonic() < deadline:
@@ -544,7 +549,7 @@ class LectroTIC4:
         error is put on the queue for the decoding side to re-raise: a dying reader must fail the
         read loudly, since a silently truncated capture could
         otherwise pass for a complete one and measure wrong."""
-        self._ser.timeout = 0.05
+        self._ser.timeout = READ_CHUNK_S
         try:
             while not stop.is_set():
                 data = self._ser.read(65536)
