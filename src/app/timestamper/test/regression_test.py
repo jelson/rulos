@@ -1189,6 +1189,31 @@ def phase_sustained_4ch(ctx):
         tstest.expect_polarity(ctx.ph, cap.pols(c), "+")
 
 
+# How many LED cycles the clock-slip screen watches. A board that slips on a fraction p of them
+# escapes with probability (1 - p)^N: 150 cycles catch p = 2% with 95% confidence.
+CLOCK_SLIP_LED_CYCLES = 150
+
+
+@phase("clock slip", wires=None)
+def phase_clock_slip(ctx):
+    """All four channels active, so every channel LED switches together with the clock LED: the
+    largest LED current step the device produces, once per LED cycle. A board with too little clock
+    margin drops a reference cycle on some of those steps. The slips come in bursts with quiet
+    stretches between them, so the window is sized in LED cycles, not by --duration."""
+    tstest.configure(ctx.tic)
+    ctx.src.off()
+    ctx.src.sync({c: 0 for c in tstest.CHANNELS}, PERIOD_NS)
+    time.sleep(0.1)
+    window_s = CLOCK_SLIP_LED_CYCLES * tstest.LED_CYCLE_S
+    cap = tstest.capture(ctx.tic, "binary", window_s, settle_s=0.5)
+    counts = ", ".join(f"ch{c}={len(cap.times(c))}" for c in tstest.CHANNELS)
+    print(f"  watched {window_s:g} s: {counts}")
+    tstest.expect_no_loss(ctx.ph, cap)
+    tstest.expect_no_clock_slips(ctx.ph, cap, PERIOD_NS)
+    for c in tstest.CHANNELS:
+        tstest.expect_cadence(ctx.ph, cap.times(c), PERIOD_NS, f"ch{c} gaps", edges="interior")
+
+
 # Four distinct observed rates from two PG-4 period domains (ch0/1 share Timer F, ch2/3 Timer E --
 # four distinct source frequencies are physically impossible on this board) crossed with
 # per-channel dividers, which also exercises divider correctness on concurrently active channels:
@@ -1685,8 +1710,10 @@ def main():
     # The factory selection: the bare minimum proving this unit's hardware works. Strict cadence
     # on each channel doubles as an assembly screen (a marginal joint that still conducts tends to
     # glitch, and one glitched gap fails the 12 ns check); rising and falling together exercise
-    # both capture sub-streams on every channel.
-    FACTORY_LABELS = {"rising", "falling", "serial data", "idn serial"}
+    # both capture sub-streams on every channel. The clock-slip screen catches a board whose clock
+    # cannot ride through its own LED switching, which the one-channel captures are too short and
+    # too lightly loaded to show reliably.
+    FACTORY_LABELS = {"rising", "falling", "serial data", "idn serial", "clock slip"}
 
     def want(name):
         if args.factory and not any(name.startswith(fl) for fl in FACTORY_LABELS):

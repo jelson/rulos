@@ -33,6 +33,10 @@ NS = 1_000_000_000
 # The capture counter ticks at 250 MHz: all timestamps quantize to a 4 ns grid.
 TICK_NS = 4
 
+# One period of the 10 MHz reference: the step the device's clock takes when its PLL drops or gains
+# a reference cycle.
+REF_PERIOD_NS = 100
+
 # Gap scoring tolerance: one tick of capture quantization on each of the two edges forming a gap,
 # plus one tick of source placement (PG-4 HRTIM quantization) = 3 ticks. A real missed pulse
 # deviates by a whole period -- orders of magnitude past this -- so the tolerance distinguishes
@@ -239,6 +243,11 @@ DEVICE_FLUSH_S = 0.1
 # sent, and the bytes in the reader thread's port read under way at that moment are not handed on.
 WINDOW_SLOP_S = DEVICE_FLUSH_S + tsctl.READ_CHUNK_S
 
+# The firmware's periodic task, which runs every DEVICE_FLUSH_S, also toggles the LEDs: they
+# complete an on/off cycle every two runs, and every LED that is blinking switches at the same
+# instant.
+LED_CYCLE_S = 2 * DEVICE_FLUSH_S
+
 
 def count_tol(rate_hz, base):
     """Expected-count tolerance for a capture window: the records that fit in WINDOW_SLOP_S at this
@@ -296,6 +305,51 @@ def expect_cadence(ph, times, period_ns, label, tol_ns=GAP_TOL_NS, edges="all"):
     if edges == "interior":
         deltas = deltas[1:-1]
     return expect_gaps(ph, deltas, period_ns, label, tol_ns)
+
+
+def expect_no_clock_slips(ph, cap, period_ns, channels=CHANNELS):
+    """No gap on any channel is one reference period off period_ns. A device whose clock drops or
+    gains a reference cycle reports the gap spanning that instant REF_PERIOD_NS short or long, on
+    every channel at once. On failure the slips are placed in the device's LED cycle: slips that
+    recur at one point of it happen when this device's LEDs switch, while slips spread across it
+    are not tied to its LEDs, which points at the reference or the pulse source."""
+    slips = sorted(
+        cur
+        for c in channels
+        for prev, cur in zip(cap.times(c), cap.times(c)[1:])
+        if abs(abs(cur - prev - period_ns) - REF_PERIOD_NS) < GAP_TOL_NS
+    )
+    if slips:
+        # One slip moves a gap on every channel; closing edges within a period are one event.
+        events = 1 + sum(b - a > period_ns for a, b in zip(slips, slips[1:]))
+        cycle_ns = round(LED_CYCLE_S * NS)
+        phases = sorted(t % cycle_ns for t in slips)
+        # The shortest arc of the LED cycle that contains every slip starts after the widest gap
+        # between neighboring slip phases.
+        gap_ns, start_ns = max(
+            (b - a, b % cycle_ns) for a, b in zip(phases, phases[1:] + [phases[0] + cycle_ns])
+        )
+        if events < 2:
+            where = "too few to place in the device's LED cycle"
+        elif cycle_ns - gap_ns <= 2 * period_ns:
+            where = (
+                f"all {start_ns / 1e6:.1f} ms into the device's {cycle_ns / 1e6:.0f} ms LED cycle: "
+                f"its clock slips when its LEDs switch"
+            )
+        else:
+            where = (
+                "spread across the device's LED cycle: not tied to its LEDs, so check the "
+                "reference and the pulse source"
+            )
+        print(
+            f"    [DIAG] clock: {events} slip{'s' if events > 1 else ''} of one reference period "
+            f"({REF_PERIOD_NS} ns), {where}"
+        )
+    return ph.expect(
+        not slips,
+        f"clock held: no gap one reference period ({REF_PERIOD_NS} ns) off "
+        f"{period_ns / 1e6:.3f} ms",
+    )
 
 
 def expect_rate(ph, times, hz, label, tol_ppm=50):

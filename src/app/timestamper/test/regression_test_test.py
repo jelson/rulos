@@ -813,6 +813,92 @@ class DfuUpgradeTests(DfuTests):
         update.assert_not_called()
 
 
+def sync_capture(slip_at_ns=(), pulses=4000):
+    """Four coincident channels at the regression period, as timestamped by a device whose clock
+    loses one reference period at each instant in slip_at_ns."""
+    stamps = [
+        i * regression.PERIOD_NS
+        - tstest.REF_PERIOD_NS * sum(t < i * regression.PERIOD_NS for t in slip_at_ns)
+        for i in range(pulses)
+    ]
+    return tstest.Capture("binary", chans={c: [(t, "+") for t in stamps] for c in tstest.CHANNELS})
+
+
+class ClockSlipTests(unittest.TestCase):
+    LED_CYCLE_NS = round(tstest.LED_CYCLE_S * tstest.NS)
+
+    def score(self, cap):
+        ph = tstest.Phase()
+        out = io.StringIO()
+        with redirect_stdout(out):
+            tstest.expect_no_clock_slips(ph, cap, regression.PERIOD_NS)
+        return ph.ok, out.getvalue()
+
+    def test_a_steady_clock_passes(self):
+        ok, out = self.score(sync_capture())
+        self.assertTrue(ok)
+        self.assertNotIn("DIAG", out)
+
+    def test_slips_at_one_point_of_the_led_cycle_are_blamed_on_the_leds(self):
+        slips = [k * self.LED_CYCLE_NS + 10_200_000 for k in (1, 2, 5)]
+        ok, out = self.score(sync_capture(slips))
+        self.assertFalse(ok)
+        self.assertIn("3 slips", out)
+        self.assertIn("10.5 ms into the device's 200 ms LED cycle", out)
+        self.assertIn("when its LEDs switch", out)
+
+    def test_slips_spread_across_the_led_cycle_are_not_blamed_on_the_leds(self):
+        ok, out = self.score(sync_capture([13_000_000, 371_000_000, 655_000_000]))
+        self.assertFalse(ok)
+        self.assertIn("3 slips", out)
+        self.assertIn("spread across the device's LED cycle", out)
+
+    def test_one_slip_fails_without_a_cause(self):
+        ok, out = self.score(sync_capture([410_200_000]))
+        self.assertFalse(ok)
+        self.assertIn("1 slip of", out)
+        self.assertIn("too few to place", out)
+
+    def test_a_gained_reference_cycle_is_a_slip_too(self):
+        cap = sync_capture()
+        for c in tstest.CHANNELS:
+            cap.chans[c] = [
+                (t + tstest.REF_PERIOD_NS * (i >= 700), pol)
+                for i, (t, pol) in enumerate(cap.chans[c])
+            ]
+        self.assertFalse(self.score(cap)[0])
+
+    def test_a_missed_pulse_is_not_a_clock_slip(self):
+        cap = sync_capture()
+        for c in tstest.CHANNELS:
+            del cap.chans[c][700]
+        self.assertTrue(self.score(cap)[0])
+
+    def test_phase_drives_every_channel_and_watches_whole_led_cycles(self):
+        ctx = SimpleNamespace(ph=tstest.Phase(), src=Mock(), tic=Mock())
+        with patch.object(tstest, "capture", return_value=sync_capture()) as capture, patch.object(
+            regression.time, "sleep"
+        ), redirect_stdout(io.StringIO()):
+            regression.phase_clock_slip(ctx)
+        self.assertTrue(ctx.ph.ok)
+        ctx.src.sync.assert_called_once_with({c: 0 for c in tstest.CHANNELS}, regression.PERIOD_NS)
+        self.assertEqual(
+            capture.call_args.args[1:],
+            ("binary", regression.CLOCK_SLIP_LED_CYCLES * tstest.LED_CYCLE_S),
+        )
+        (pd,) = [pd for pd in regression.PHASES if pd.fn is regression.phase_clock_slip]
+        self.assertTrue(pd.label == "clock slip" and pd.wires is None and not pd.per_channel)
+
+    def test_phase_fails_a_slipping_unit(self):
+        ctx = SimpleNamespace(ph=tstest.Phase(), src=Mock(), tic=Mock())
+        slips = [k * self.LED_CYCLE_NS + 10_200_000 for k in range(1, 6)]
+        with patch.object(tstest, "capture", return_value=sync_capture(slips)), patch.object(
+            regression.time, "sleep"
+        ), redirect_stdout(io.StringIO()):
+            regression.phase_clock_slip(ctx)
+        self.assertFalse(ctx.ph.ok)
+
+
 class DfuRegistrationTests(unittest.TestCase):
     def test_both_run_once_after_the_port_is_released_without_a_probe(self):
         for fn, label in (

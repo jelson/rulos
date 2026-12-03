@@ -18,7 +18,7 @@ The examples assume `LT4` and `PG4` contain the two native USB device paths.
 | Entry point | Coverage |
 | --- | --- |
 | `src/app/pulsegen/test/regression_test.py` | Independent channels, HRTIM/GP handoff, slow periods, sync phase, bursts, pin routing, and sub-tick placement. Select a group with `--only`. |
-| `src/app/timestamper/test/regression_test.py` | Capture slope/division, output gating, finite bursts, overload reporting, sustained rates, UART timestamps, reset/configuration, CLI behavior, four-channel timing, and firmware update over USB DFU. Select with `--phase`, `--skip`, and `--channel`. Most capture phases run on both text and binary wires. |
+| `src/app/timestamper/test/regression_test.py` | Capture slope/division, output gating, finite bursts, overload reporting, sustained rates, UART timestamps, reset/configuration, CLI behavior, four-channel timing, clock slips under LED switching, and firmware update over USB DFU. Select with `--phase`, `--skip`, and `--channel`. Most capture phases run on both text and binary wires. |
 | `src/app/timestamper/test/util_test.py` | Real subprocess tests of frequency, phase, pulse-width, and Allan-deviation utilities, plus hardware-free reader/math checks. |
 | `src/app/timestamper/test/deadtime.py` | Search the minimum spacing for finite captured bursts. |
 | `src/app/timestamper/test/sustained_rate.py` | Search sustained USB throughput, separately for text and binary. |
