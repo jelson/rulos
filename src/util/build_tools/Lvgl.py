@@ -19,6 +19,7 @@
 # same release from GitHub so a UI renders identically on the PC.
 
 import glob
+import hashlib
 import os
 import re
 import struct
@@ -263,6 +264,9 @@ const unsigned {prefix}show_count = {len(manifest["shows"])};
 """)
     with open(result.embed_source, "w") as f:
         f.write(f"""// {generated[3:]}
+// SCons rebuilds a file when its contents change and does not look inside
+// .incbin, so the blob's hash is here to make a new blob a change:
+// {hashlib.sha256(blob).hexdigest()}
     .section .rodata
     .balign 4
     .global {prefix}frames_blob
