@@ -18,10 +18,13 @@
 #pragma once
 
 #include <stdbool.h>
+#include <time.h>
 
 // A weather report in the terms a display cares about, independent of the
 // service it came from.
 
+// In order of increasing severity: of two conditions, the worse is the
+// greater.
 typedef enum {
   WEATHER_CLEAR,
   WEATHER_PARTLY_CLOUDY,
@@ -33,13 +36,43 @@ typedef enum {
   WEATHER_CONDITION_COUNT,
 } weather_condition_t;
 
+// how many hours ahead a report looks
+#define WEATHER_HOURS 24
+
+// One hour of the forecast.
 typedef struct {
+  time_t start;
   weather_condition_t condition;
   bool is_day;
-  // temperatures in whatever unit the report was requested in
   int temperature;
+  // percent
+  int precipitation_chance;
+} weather_hour_t;
+
+// Temperatures and the wind speed are in whatever units the report was
+// requested in.
+typedef struct {
+  // Now. The description says more than the condition's name does:
+  // "Light drizzle", say, where the condition is rain.
+  weather_condition_t condition;
+  const char *description;
+  bool is_day;
+  int temperature;
+  int feels_like;
+  // percent
+  int humidity;
+  int wind_speed;
+  // e.g. "mph"
+  const char *wind_speed_unit;
+
+  // today
   int low;
   int high;
+  time_t sunrise;
+  time_t sunset;
+
+  // the hours ahead, starting with the one under way
+  weather_hour_t hours[WEATHER_HOURS];
 } weather_t;
 
 // e.g. "Partly cloudy"

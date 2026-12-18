@@ -25,10 +25,14 @@
 // Open-Meteo (open-meteo.com): a free forecast service that needs no API key
 // and answers over plain HTTP, so a device needs no certificates to use it.
 
-#define OPENMETEO_URL_LEN 256
+#define OPENMETEO_URL_LEN 512
+// room for the reply, which runs to about 1700 bytes
+#define OPENMETEO_REPLY_LEN 4096
 
-// Writes the request for a location's current conditions and today's low
-// and high, in Fahrenheit or Celsius.
+// Writes the request for a location's weather: the conditions now, today's
+// low, high, sunrise and sunset, and the hours ahead. Temperatures come in
+// Fahrenheit and wind speeds in miles per hour, or in Celsius and
+// kilometers per hour.
 void openmeteo_url(char *buf, size_t buflen, float latitude, float longitude, bool fahrenheit);
 
 // Parses the service's JSON reply to that request. Returns false if a

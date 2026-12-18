@@ -34,7 +34,7 @@
 #define CLOCK_LONGITUDE -122.33
 #endif
 
-// 1 for Fahrenheit, 0 for Celsius
+// 1 for Fahrenheit and miles per hour, 0 for Celsius and kilometers per hour
 #ifndef CLOCK_FAHRENHEIT
 #define CLOCK_FAHRENHEIT 1
 #endif

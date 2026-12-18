@@ -23,8 +23,16 @@
 // Weather icons: Meteocons by Bas Milius (MIT), embedded as PNGs and
 // decoded by LVGL on first use. See icons/.
 
-// Creates an icon, showing nothing yet, on parent.
-lv_obj_t *weather_icon_create(lv_obj_t *parent);
+typedef enum {
+  // 128 pixels square, as the artwork is drawn
+  WEATHER_ICON_LARGE,
+  // 64 pixels square
+  WEATHER_ICON_SMALL,
+  WEATHER_ICON_SIZE_COUNT,
+} weather_icon_size_t;
 
-// Shows a condition in the icon.
+// Creates an icon of one of the sizes, showing nothing yet, on parent.
+lv_obj_t *weather_icon_create(lv_obj_t *parent, weather_icon_size_t size);
+
+// Shows a condition in the icon. An icon already showing it is left alone.
 void weather_icon_set(lv_obj_t *icon, weather_condition_t condition, bool is_day);

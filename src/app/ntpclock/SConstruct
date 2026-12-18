@@ -22,9 +22,13 @@ import sys
 sys.path.insert(0, "../../util")
 from build_tools import *
 
-# the weather icons, embedded as PNGs
+# the weather icons, embedded as PNGs: as drawn, and at half size for the
+# forecast's hours
+icons = sorted(glob.glob("icons/*.png"))
 icon_sources = LvglPngImages(
-    sorted(glob.glob("icons/*.png")), os.path.join(BUILD_ROOT, "ntpclock", "icons"), prefix="icon_"
+    icons, os.path.join(BUILD_ROOT, "ntpclock", "icons"), prefix="icon_"
+) + LvglPngImages(
+    icons, os.path.join(BUILD_ROOT, "ntpclock", "icons_small"), prefix="icon_small_", size=(64, 64)
 )
 
 # the time's font: the digits, colon and dash at the size they are shown
@@ -45,6 +49,17 @@ run_if_stale(
 )
 cat = LvglSpriteShows(cat_manifest, cat_dir, prefix="cat_")
 
+# the screens, which the device and the PC build alike
+ui_sources = [
+    "clock_ui.c",
+    "forecast_ui.c",
+    "ui_util.c",
+    "weather_icon.c",
+    "weather_summary.c",
+    cat.source,
+    time_font,
+] + icon_sources
+
 # The 16 MB flash: the app, and the cat's frames behind it.
 PARTITION_TABLE = """\
 # Name,     Type, SubType,  Offset, Size
@@ -56,8 +71,7 @@ cats,       data, 0x40,     ,       0xCF0000
 
 RulosBuildTarget(
     name = "ntpclock",
-    sources = ["ntpclock.cpp", "clock_ui.c", "weather_icon.c", cat.source, time_font]
-    + icon_sources,
+    sources = ["ntpclock.cpp"] + ui_sources,
     peripherals = "uart inet ntp lvgl ch422g lcd_touch weather openmeteo sprite_show",
     extra_cflags = [
         "-DLOG_TO_SERIAL",
@@ -89,21 +103,17 @@ RulosBuildTarget(
 ).build()
 
 # The same screen on the PC, fed from the system clock:
-#   build/ntpclock-host/host/ntpclock-host [--show NAME] [--screenshot FILE.bmp]
+#   build/ntpclock-host/host/ntpclock-host [--show NAME] [--forecast] [--screenshot FILE.bmp]
 LvglHostProgram(
     "ntpclock-host",
     [
         "clock_host.c",
-        "clock_ui.c",
-        "weather_icon.c",
         "../../lib/periph/weather/weather.c",
         "../../lib/periph/openmeteo/openmeteo.c",
         "../../lib/periph/sprite_show/sprite_show.c",
-        cat.source,
         cat.embed_source,
-        time_font,
     ]
-    + icon_sources,
+    + ui_sources,
     lv_conf_dir=".",
     extra_cflags=["-I" + cat.include_dir],
 )

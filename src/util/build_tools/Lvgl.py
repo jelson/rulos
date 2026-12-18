@@ -109,8 +109,10 @@ def LvglHostProgram(name, sources, lv_conf_dir=".", extra_cflags=[]):
 # (LV_USE_LODEPNG), so artwork stays in its original form and needs no
 # converter. Writes one C source per PNG into out_dir and returns their
 # paths; the descriptor for icons/clear-day.png is `<prefix>clear_day`,
-# declared with LV_IMAGE_DECLARE() wherever it is used.
-def LvglPngImages(png_paths, out_dir, prefix="img_"):
+# declared with LV_IMAGE_DECLARE() wherever it is used. With size, a
+# (width, height), the images are embedded scaled to it; each size of an
+# image set needs an out_dir and prefix of its own.
+def LvglPngImages(png_paths, out_dir, prefix="img_", size=None):
     os.makedirs(out_dir, exist_ok=True)
     sources = []
     for png_path in png_paths:
@@ -124,6 +126,8 @@ def LvglPngImages(png_paths, out_dir, prefix="img_"):
         with open(png_path, "rb") as f:
             data = f.read()
         assert data[:8] == b"\x89PNG\r\n\x1a\n", f"{png_path} is not a PNG"
+        if size is not None:
+            data = _scaled_png(data, size)
         width, height = struct.unpack(">II", data[16:24])
         rows = [
             "    " + " ".join(f"0x{b:02x}," for b in data[i : i + 16])
@@ -157,6 +161,17 @@ const lv_image_dsc_t {symbol} = {{
 """
             )
     return sources
+
+
+def _scaled_png(data, size):
+    import io
+    from PIL import Image
+
+    scaled = io.BytesIO()
+    Image.open(io.BytesIO(data)).convert("RGBA").resize(size, Image.LANCZOS).save(
+        scaled, "PNG", optimize=True
+    )
+    return scaled.getvalue()
 
 
 # Converts the frames of pre-rendered sprite shows (see

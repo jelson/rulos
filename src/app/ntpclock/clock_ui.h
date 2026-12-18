@@ -36,8 +36,13 @@ void clock_ui_create(const sprite_blob_t *cat_frames);
 // At the top of every quarter hour the cat puts on a show.
 void clock_ui_set_time(const struct tm *t);
 
-// Shows a weather report, or hides the weather when it is NULL.
+// Shows a weather report, or hides the weather when it is NULL. A tap on
+// the weather opens the forecast, a screen of its own with the report in
+// full; see forecast_ui.h.
 void clock_ui_set_weather(const weather_t *weather);
+
+// Opens the forecast now, as a tap on the weather does.
+void clock_ui_show_forecast(void);
 
 // One line of small text at the bottom: sync state, errors, and so on.
 void clock_ui_set_status(const char *status);

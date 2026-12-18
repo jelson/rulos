@@ -21,8 +21,10 @@
 #include <string.h>
 
 #include "cat_shows.h"
+#include "forecast_ui.h"
 #include "lvgl.h"
-#include "weather_icon.h"
+#include "ui_util.h"
+#include "weather_summary.h"
 
 #define TIME_Y               (-95)
 #define DATE_Y               25
@@ -39,31 +41,13 @@
 // the time's font, rendered by the build at its size
 LV_FONT_DECLARE(montserrat_144);
 
-#define COLOR_TIME        lv_color_white()
-#define COLOR_DATE        lv_color_hex(0x89B4FA)
-#define COLOR_CONDITION   lv_color_white()
-#define COLOR_TEMPERATURE lv_color_white()
-#define COLOR_HIGH        lv_color_hex(0xF9A66C)
-#define COLOR_LOW         lv_color_hex(0x7DCFFF)
-#define COLOR_STATUS      lv_color_hex(0x6C7086)
-
 // two taps this close together ask for a show
 #define DOUBLE_TAP_MS 400
 
 static lv_obj_t *time_cells[TIME_CELLS];
 static lv_obj_t *date_label;
-static lv_obj_t *weather_row;
-static lv_obj_t *weather_icon;
-static lv_obj_t *condition_label;
-static lv_obj_t *temperature_label;
-static lv_obj_t *high_label;
-static lv_obj_t *low_label;
+static weather_summary_t weather_summary;
 static lv_obj_t *status_label;
-
-// what the icon currently shows, so it is only redrawn on a change
-static bool icon_valid;
-static weather_condition_t icon_condition;
-static bool icon_is_day;
 
 // the cat, and which quarter hour she last performed in
 static sprite_player_t cat;
@@ -84,42 +68,12 @@ static void place(lv_obj_t *obj, lv_align_t align, int32_t y) {
   lv_obj_set_y(obj, y);
 }
 
-// A bare container laying its children out in a row or column.
-static lv_obj_t *flex_box(lv_obj_t *parent, lv_flex_flow_t flow, int32_t gap) {
-  lv_obj_t *box = lv_obj_create(parent);
-  lv_obj_remove_style_all(box);
-  lv_obj_set_size(box, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-  lv_obj_clear_flag(box, LV_OBJ_FLAG_SCROLLABLE);
-  // taps fall through to the screen
-  lv_obj_clear_flag(box, LV_OBJ_FLAG_CLICKABLE);
-  lv_obj_set_flex_flow(box, flow);
-  lv_obj_set_flex_align(box, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-  lv_obj_set_style_pad_column(box, gap, 0);
-  lv_obj_set_style_pad_row(box, gap, 0);
-  return box;
-}
-
-static lv_obj_t *label(lv_obj_t *parent, const lv_font_t *font, lv_color_t color) {
-  lv_obj_t *obj = lv_label_create(parent);
-  lv_obj_set_style_text_font(obj, font, 0);
-  lv_obj_set_style_text_color(obj, color, 0);
-  return obj;
-}
-
-// Setting a label's text invalidates it even when nothing changed, which
-// would redraw the whole screen on every call.
-static void set_label(lv_obj_t *obj, const char *text) {
-  if (strcmp(lv_label_get_text(obj), text) != 0) {
-    lv_label_set_text(obj, text);
-  }
-}
-
 static void create_time(lv_obj_t *screen) {
-  lv_obj_t *row = flex_box(screen, LV_FLEX_FLOW_ROW, 0);
+  lv_obj_t *row = ui_flex_box(screen, LV_FLEX_FLOW_ROW, 0);
   place(row, LV_ALIGN_CENTER, TIME_Y);
 
   for (size_t i = 0; i < TIME_CELLS; i++) {
-    lv_obj_t *cell = label(row, &montserrat_144, COLOR_TIME);
+    lv_obj_t *cell = ui_label(row, &montserrat_144, UI_COLOR_TEXT);
     const bool colon = TIME_PLACEHOLDER[i] == ':';
     lv_obj_set_width(cell, colon ? COLON_CELL_WIDTH : DIGIT_CELL_WIDTH);
     lv_obj_set_style_text_align(cell, LV_TEXT_ALIGN_CENTER, 0);
@@ -127,21 +81,22 @@ static void create_time(lv_obj_t *screen) {
   }
 }
 
-static void create_weather(lv_obj_t *screen) {
-  weather_row = flex_box(screen, LV_FLEX_FLOW_ROW, 24);
-  place(weather_row, LV_ALIGN_CENTER, WEATHER_Y);
-  weather_icon = weather_icon_create(weather_row);
-  lv_obj_clear_flag(weather_icon, LV_OBJ_FLAG_CLICKABLE);
-
-  lv_obj_t *text = flex_box(weather_row, LV_FLEX_FLOW_COLUMN, 6);
-  condition_label = label(text, &lv_font_montserrat_28, COLOR_CONDITION);
-  lv_obj_t *temperatures = flex_box(text, LV_FLEX_FLOW_ROW, 18);
-  temperature_label = label(temperatures, &lv_font_montserrat_28, COLOR_TEMPERATURE);
-  high_label = label(temperatures, &lv_font_montserrat_28, COLOR_HIGH);
-  low_label = label(temperatures, &lv_font_montserrat_28, COLOR_LOW);
+static void on_weather_tap(lv_event_t *e) {
+  forecast_ui_open();
 }
 
+// The weather, which a tap opens out into the forecast.
+static void create_weather(lv_obj_t *screen) {
+  weather_summary_create(&weather_summary, screen);
+  place(weather_summary.row, LV_ALIGN_CENTER, WEATHER_Y);
+  lv_obj_add_flag(weather_summary.row, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_add_event_cb(weather_summary.row, on_weather_tap, LV_EVENT_SHORT_CLICKED, NULL);
+  forecast_ui_create();
+}
+
+// The cat performs on the clock's screen, so the forecast gives way to her.
 static void play_show(unsigned index) {
+  forecast_ui_close();
   last_show = index;
   sprite_player_play(&cat, &cat_shows[index]);
 }
@@ -170,14 +125,14 @@ void clock_ui_create(const sprite_blob_t *cat_frames) {
   // the cat walks in from beyond the edges; the screen must not scroll
   // after her
   lv_obj_clear_flag(screen, LV_OBJ_FLAG_SCROLLABLE);
-  // a double tap anywhere starts a show
+  // a double tap anywhere but on the weather starts a show
   lv_obj_add_event_cb(screen, on_tap, LV_EVENT_SHORT_CLICKED, NULL);
 
   create_time(screen);
-  date_label = label(screen, &lv_font_montserrat_28, COLOR_DATE);
+  date_label = ui_label(screen, &lv_font_montserrat_28, UI_COLOR_HEADING);
   place(date_label, LV_ALIGN_CENTER, DATE_Y);
   create_weather(screen);
-  status_label = label(screen, &lv_font_montserrat_20, COLOR_STATUS);
+  status_label = ui_label(screen, &lv_font_montserrat_20, UI_COLOR_FAINT);
   place(status_label, LV_ALIGN_BOTTOM_MID, -STATUS_BOTTOM_MARGIN);
 
   // the cat is created last so she walks in front of everything
@@ -212,48 +167,37 @@ bool clock_ui_play_show(const char *name) {
 static void set_time_text(const char *text) {
   for (size_t i = 0; i < TIME_CELLS; i++) {
     const char cell_text[2] = {text[i], '\0'};
-    set_label(time_cells[i], cell_text);
+    ui_set_label(time_cells[i], cell_text);
   }
 }
 
 void clock_ui_set_time(const struct tm *t) {
   if (t == NULL) {
     set_time_text(TIME_PLACEHOLDER);
-    set_label(date_label, "");
+    ui_set_label(date_label, "");
     return;
   }
-  char text[64];
+  char text[32];
   snprintf(text, sizeof(text), "%02d:%02d:%02d", t->tm_hour, t->tm_min, t->tm_sec);
   set_time_text(text);
-  snprintf(text, sizeof(text), "%s, %s %d", WEEKDAYS[t->tm_wday], MONTHS[t->tm_mon], t->tm_mday);
-  set_label(date_label, text);
+  ui_set_labelf(date_label, "%s, %s %d", WEEKDAYS[t->tm_wday], MONTHS[t->tm_mon], t->tm_mday);
   quarter_hour_show(t);
 }
 
 void clock_ui_set_weather(const weather_t *weather) {
+  forecast_ui_set_weather(weather);
   if (weather == NULL) {
-    lv_obj_add_flag(weather_row, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(weather_summary.row, LV_OBJ_FLAG_HIDDEN);
     return;
   }
-  lv_obj_clear_flag(weather_row, LV_OBJ_FLAG_HIDDEN);
+  lv_obj_clear_flag(weather_summary.row, LV_OBJ_FLAG_HIDDEN);
+  weather_summary_set(&weather_summary, weather, weather_condition_name(weather->condition));
+}
 
-  if (!icon_valid || icon_condition != weather->condition || icon_is_day != weather->is_day) {
-    weather_icon_set(weather_icon, weather->condition, weather->is_day);
-    icon_valid = true;
-    icon_condition = weather->condition;
-    icon_is_day = weather->is_day;
-  }
-
-  char text[32];
-  set_label(condition_label, weather_condition_name(weather->condition));
-  snprintf(text, sizeof(text), "%d°", weather->temperature);
-  set_label(temperature_label, text);
-  snprintf(text, sizeof(text), "H %d°", weather->high);
-  set_label(high_label, text);
-  snprintf(text, sizeof(text), "L %d°", weather->low);
-  set_label(low_label, text);
+void clock_ui_show_forecast(void) {
+  forecast_ui_open();
 }
 
 void clock_ui_set_status(const char *status) {
-  set_label(status_label, status);
+  ui_set_label(status_label, status);
 }

@@ -19,7 +19,8 @@
 // clock, with the weather fetched through curl. With SDL2 it opens a
 // window; with --screenshot it renders one frame to a BMP file and exits,
 // which needs no display at all. --show NAME starts that cat show right
-// away, in the window or partway through for the screenshot.
+// away, in the window or partway through for the screenshot. --forecast
+// opens the forecast, as a tap on the weather does.
 
 #include <stdint.h>
 #include <stdio.h>
@@ -34,10 +35,9 @@
 #include "periph/openmeteo/openmeteo.h"
 #include "weather_icon.h"
 
-#define HOR_RES           800
-#define VER_RES           480
-#define FRAME_PERIOD_US   5000
-#define WEATHER_REPLY_LEN 2048
+#define HOR_RES         800
+#define VER_RES         480
+#define FRAME_PERIOD_US 5000
 // how far into a show the screenshot is taken
 #define SHOW_SCREENSHOT_MS 2500
 
@@ -61,7 +61,7 @@ static bool show_weather(void) {
   char command[OPENMETEO_URL_LEN + 64];
   snprintf(command, sizeof(command), "curl --silent --max-time 10 '%s'", url);
 
-  char reply[WEATHER_REPLY_LEN];
+  char reply[OPENMETEO_REPLY_LEN];
   FILE *curl = popen(command, "r");
   if (curl == NULL) {
     perror("curl");
@@ -138,13 +138,16 @@ static lv_display_t *memory_display(void) {
   return disp;
 }
 
-static int screenshot(const char *path, const char *show) {
+static int screenshot(const char *path, const char *show, bool forecast) {
   lv_display_t *disp = memory_display();
   const sprite_blob_t cat_frames = sprite_blob_in_memory(cat_frames_blob);
   clock_ui_create(&cat_frames);
   show_local_time();
   show_weather();
   clock_ui_set_status("Rendered on the PC");
+  if (forecast) {
+    clock_ui_show_forecast();
+  }
   if (show != NULL) {
     if (!clock_ui_play_show(show)) {
       fprintf(stderr, "no show named %s\n", show);
@@ -160,26 +163,35 @@ static int screenshot(const char *path, const char *show) {
   return write_bmp(path, frame, HOR_RES, VER_RES);
 }
 
-// Every weather icon, by day and by night, for checking the artwork.
+// Every weather icon in each size, by day and by night, for checking the
+// artwork.
 static int icon_gallery(const char *path) {
   lv_display_t *disp = memory_display();
   lv_obj_t *screen = lv_screen_active();
   lv_obj_set_style_bg_color(screen, lv_color_black(), 0);
   lv_obj_clear_flag(screen, LV_OBJ_FLAG_SCROLLABLE);
   const int32_t cell = HOR_RES / WEATHER_CONDITION_COUNT;
-  const int32_t row_height = 160;
-  for (int condition = 0; condition < WEATHER_CONDITION_COUNT; condition++) {
-    for (int is_day = 0; is_day < 2; is_day++) {
-      lv_obj_t *icon = weather_icon_create(screen);
-      weather_icon_set(icon, (weather_condition_t)condition, is_day);
-      lv_obj_set_pos(icon, condition * cell + (cell - 128) / 2, 20 + (1 - is_day) * row_height);
+  const int32_t row_gap = 8;
+  int32_t y = row_gap;
+  for (int size = 0; size < WEATHER_ICON_SIZE_COUNT; size++) {
+    for (int is_day = 1; is_day >= 0; is_day--) {
+      int32_t icon_px = 0;
+      for (int condition = 0; condition < WEATHER_CONDITION_COUNT; condition++) {
+        lv_obj_t *icon = weather_icon_create(screen, (weather_icon_size_t)size);
+        weather_icon_set(icon, (weather_condition_t)condition, is_day);
+        icon_px = lv_image_get_src_width(icon);
+        lv_obj_set_pos(icon, condition * cell + (cell - icon_px) / 2, y);
+      }
+      y += icon_px + row_gap;
     }
+  }
+  for (int condition = 0; condition < WEATHER_CONDITION_COUNT; condition++) {
     lv_obj_t *name = lv_label_create(screen);
     lv_label_set_text(name, weather_condition_name((weather_condition_t)condition));
     lv_obj_set_style_text_color(name, lv_color_white(), 0);
     lv_obj_set_width(name, cell);
     lv_obj_set_style_text_align(name, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_pos(name, condition * cell, 20 + 2 * row_height);
+    lv_obj_set_pos(name, condition * cell, y);
   }
   lv_refr_now(disp);
   return write_bmp(path, frame, HOR_RES, VER_RES);
@@ -188,7 +200,9 @@ static int icon_gallery(const char *path) {
 //////////////// main /////////////////////
 
 static int usage(const char *argv0) {
-  fprintf(stderr, "usage: %s [--show NAME] [--screenshot FILE.bmp | --icons FILE.bmp]\n", argv0);
+  fprintf(stderr,
+          "usage: %s [--show NAME] [--forecast] [--screenshot FILE.bmp | --icons FILE.bmp]\n",
+          argv0);
   fprintf(stderr, "shows:");
   for (unsigned i = 0; i < cat_show_count; i++) {
     fprintf(stderr, " %s", cat_shows[i].name);
@@ -205,7 +219,12 @@ int main(int argc, char **argv) {
   const char *show = NULL;
   const char *screenshot_path = NULL;
   const char *icons_path = NULL;
+  bool forecast = false;
   for (int i = 1; i < argc; i++) {
+    if (strcmp(argv[i], "--forecast") == 0) {
+      forecast = true;
+      continue;
+    }
     const char **value = strcmp(argv[i], "--show") == 0         ? &show
                          : strcmp(argv[i], "--screenshot") == 0 ? &screenshot_path
                          : strcmp(argv[i], "--icons") == 0      ? &icons_path
@@ -216,7 +235,7 @@ int main(int argc, char **argv) {
     *value = argv[++i];
   }
   if (screenshot_path != NULL) {
-    return screenshot(screenshot_path, show);
+    return screenshot(screenshot_path, show, forecast);
   }
   if (icons_path != NULL) {
     return icon_gallery(icons_path);
@@ -239,6 +258,10 @@ int main(int argc, char **argv) {
     if (time(NULL) >= next_weather_fetch) {
       const bool ok = show_weather();
       next_weather_fetch = time(NULL) + (ok ? CLOCK_WEATHER_PERIOD_SEC : CLOCK_WEATHER_RETRY_SEC);
+    }
+    if (forecast) {
+      clock_ui_show_forecast();
+      forecast = false;
     }
     lv_timer_handler();
     usleep(FRAME_PERIOD_US);

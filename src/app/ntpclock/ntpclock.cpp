@@ -55,7 +55,6 @@
 // a second shown later than this past its start gets logged
 #define SECOND_LATE_LOG_US      2000
 #define WEATHER_HTTP_TIMEOUT_MS 10000
-#define WEATHER_REPLY_LEN       1024
 
 // The flash partition holding the cat's animation frames (cat_frames.bin
 // from the build), named in the SConstruct's partition table.
@@ -97,7 +96,7 @@ class WeatherFetcher : public HttpsHandlerIfc {
  private:
   HttpsClient _client;
   char _url[OPENMETEO_URL_LEN];
-  char _reply[WEATHER_REPLY_LEN];
+  char _reply[OPENMETEO_REPLY_LEN];
 
   void _schedule_fetch(uint32_t delay_sec) {
     schedule_us(delay_sec * 1000000, _fetch_trampoline, this);
