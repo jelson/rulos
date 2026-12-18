@@ -55,6 +55,8 @@
 // a second shown later than this past its start gets logged
 #define SECOND_LATE_LOG_US      2000
 #define WEATHER_HTTP_TIMEOUT_MS 10000
+// how often the weather fetcher looks for Wi-Fi while there is none
+#define WEATHER_WIFI_POLL_SEC 1
 
 // The flash partition holding the cat's animation frames (cat_frames.bin
 // from the build), named in the SConstruct's partition table.
@@ -64,9 +66,9 @@ static NtpClient ntp;
 
 //////////////// weather /////////////////////
 
-// Fetches the weather periodically and shows it. The HTTP client's
-// completion arrives on the scheduler thread, so the UI is touched from
-// one thread only.
+// Fetches the weather once Wi-Fi is up, and periodically from then on, and
+// shows it. The HTTP client's completion arrives on the scheduler thread,
+// so the UI is touched from one thread only.
 class WeatherFetcher : public HttpsHandlerIfc {
  public:
   WeatherFetcher() : _client(WEATHER_HTTP_TIMEOUT_MS, /*cert=*/NULL) {
@@ -104,7 +106,7 @@ class WeatherFetcher : public HttpsHandlerIfc {
 
   void _fetch() {
     if (!inet_wifi_is_connected()) {
-      _schedule_fetch(CLOCK_WEATHER_RETRY_SEC);
+      _schedule_fetch(WEATHER_WIFI_POLL_SEC);
       return;
     }
     _client.get(_url, this);
